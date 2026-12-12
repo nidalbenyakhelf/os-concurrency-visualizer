@@ -66,7 +66,6 @@ class ProducerConsumerSimulation:
         self._item_counter = 0
         self._tick = 0
 
-        # Semaphores and mutex for bounded buffer synchronization in Python
         self.empty = threading.Semaphore(self.capacity)
         self.full = threading.Semaphore(0)
         self.mutex = threading.Lock()
@@ -291,7 +290,6 @@ class ProducerConsumerSimulation:
             if not self._acquire_step_permission():
                 break
 
-            # 1) Wait on `empty` semaphore to prevent Buffer Overflow
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
@@ -303,7 +301,6 @@ class ProducerConsumerSimulation:
                 self.empty.release()
                 break
 
-            # 2) Enter Critical Section via `mutex` to prevent Race Condition
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
@@ -336,7 +333,6 @@ class ProducerConsumerSimulation:
                 with self._state_lock:
                     self._mutex_owner = None
 
-            # 3) Signal `full` semaphore that a new item is ready
             self.full.release()
             self._set_worker_state(
                 wid,
@@ -350,7 +346,6 @@ class ProducerConsumerSimulation:
             if not self._acquire_step_permission():
                 break
 
-            # 1) Wait on `full` semaphore to prevent Buffer Underflow
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
@@ -362,7 +357,6 @@ class ProducerConsumerSimulation:
                 self.full.release()
                 break
 
-            # 2) Enter Critical Section via `mutex` to consume item safely
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
@@ -394,7 +388,6 @@ class ProducerConsumerSimulation:
                 with self._state_lock:
                     self._mutex_owner = None
 
-            # 3) Signal `empty` semaphore that a slot is now free
             self.empty.release()
             self._set_worker_state(
                 wid,
