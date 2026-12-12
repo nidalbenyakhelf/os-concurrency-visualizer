@@ -9,6 +9,7 @@
   --accent-orange: #f28c28;
   --accent-green: #4c9a6e;
   --accent-blue: #4a7c9b;
+  --filled-slot: #d7ebd8;
   --running: #2f9e5b;
   --blocked: #d99b16;
   --critical: #8b5cf6;
@@ -124,7 +125,7 @@ body {
 }
 
 .side-dock {
-  width: 86px;
+  width: 88px;
   padding: 14px 8px;
   display: flex;
   flex-direction: column;
@@ -136,7 +137,7 @@ body {
 }
 
 .dock-item {
-  width: 68px;
+  width: 70px;
   border: 2px solid var(--border);
   border-radius: 14px;
   background: var(--card-surface);
@@ -349,21 +350,11 @@ body {
 
 .mini-worker.RUNNING {
   border-right: 5px solid var(--running);
-  animation: gentleHop 1.5s ease-in-out infinite;
 }
 
 .mini-worker.BLOCKED {
   border-right: 5px solid var(--blocked);
   background: #fdf5dc;
-}
-
-@keyframes gentleHop {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-2px);
-  }
 }
 
 .slots-stage {
@@ -385,26 +376,15 @@ body {
   padding: 8px;
   font-size: 0.76rem;
   color: var(--muted);
+  white-space: pre-line;
 }
 
 .buf-cell.filled {
   border: 2px solid var(--border);
-  background: #d7ebd8;
+  background: var(--filled-slot);
   color: var(--ink);
   font-weight: 800;
   box-shadow: 2px 2px 0 var(--border);
-  animation: itemPop 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes itemPop {
-  from {
-    opacity: 0;
-    transform: scale(0.75);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
 .floating-win {
@@ -552,4 +532,44 @@ body {
   background: var(--bg-cream);
   font-size: 0.75rem;
   line-height: 1.45;
+}
+
+@media (max-width: 767px) {
+  .desktop-shell {
+    flex-direction: column;
+  }
+
+  .side-dock {
+    width: 100%;
+    flex-direction: row;
+    justify-content: space-around;
+    border-left: none;
+    border-bottom: 2.5px solid var(--border);
+    padding: 8px;
+  }
+
+  .dock-item {
+    width: auto;
+    flex: 1;
+    max-width: 90px;
+  }
+
+  .stage-area {
+    padding: 10px;
+  }
+
+  .floating-win {
+    position: fixed;
+    left: 8px !important;
+    right: 8px !important;
+    top: 72px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 84px);
+    overflow-y: auto;
+  }
+
+  .draggable-bar {
+    cursor: default;
+  }
 }
