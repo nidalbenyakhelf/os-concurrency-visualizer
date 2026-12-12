@@ -22,7 +22,7 @@ class WorkerStatus:
     role: str
     state: ThreadState = ThreadState.RUNNING
     reason: str = "Ready"
-    delay: float = 1.0
+    delay: float = 1.5
     last_action: str = "Initialized"
 
 
@@ -36,6 +36,8 @@ class SimulationSnapshot:
     full_count: int
     mutex_locked: bool
     mutex_owner: Optional[str]
+    num_producers: int
+    num_consumers: int
     workers: Dict[str, WorkerStatus]
     logs: List[str] = field(default_factory=list)
     last_event: Optional[Dict[str, Any]] = None
@@ -44,28 +46,32 @@ class SimulationSnapshot:
 class ProducerConsumerSimulation:
     def __init__(
         self,
-        capacity: int = 6,
+        capacity: int = 4,
         num_producers: int = 2,
         num_consumers: int = 2,
-        producer_delay: float = 1.0,
-        consumer_delay: float = 1.2,
+        producer_delay: float = 1.5,
+        consumer_delay: float = 1.8,
         on_update: Optional[Callable[[SimulationSnapshot], None]] = None,
     ) -> None:
         if capacity <= 0:
             raise ValueError("Buffer capacity must be greater than 0")
 
-        self.capacity = capacity
+        self.capacity = max(2, min(12, int(capacity)))
+        self.num_producers = max(1, min(6, int(num_producers)))
+        self.num_consumers = max(1, min(6, int(num_consumers)))
+        self.producer_delay = max(0.2, min(6.0, float(producer_delay)))
+        self.consumer_delay = max(0.2, min(6.0, float(consumer_delay)))
+
         self.buffer: List[Any] = []
         self._item_counter = 0
         self._tick = 0
 
-        # Semaphores and mutex for bounded buffer synchronization
-        self.empty = threading.Semaphore(capacity)
+        # Semaphores and mutex for bounded buffer synchronization in Python
+        self.empty = threading.Semaphore(self.capacity)
         self.full = threading.Semaphore(0)
         self.mutex = threading.Lock()
 
-        # Mirrored counters for transparent OS state inspection
-        self._empty_value = capacity
+        self._empty_value = self.capacity
         self._full_value = 0
         self._mutex_owner: Optional[str] = None
         self._last_event: Optional[Dict[str, Any]] = None
@@ -81,27 +87,31 @@ class ProducerConsumerSimulation:
         self._workers: Dict[str, WorkerStatus] = {}
         self._threads: List[threading.Thread] = []
 
-        for i in range(1, num_producers + 1):
+        self._init_workers()
+
+    def _init_workers(self) -> None:
+        self._workers.clear()
+        for i in range(1, self.num_producers + 1):
             wid = f"P{i}"
             self._workers[wid] = WorkerStatus(
                 worker_id=wid,
                 role="PRODUCER",
-                delay=producer_delay,
+                delay=self.producer_delay,
                 last_action="Ready to produce",
             )
-
-        for i in range(1, num_consumers + 1):
+        for i in range(1, self.num_consumers + 1):
             wid = f"C{i}"
             self._workers[wid] = WorkerStatus(
                 worker_id=wid,
                 role="CONSUMER",
-                delay=consumer_delay,
+                delay=self.consumer_delay,
                 last_action="Ready to consume",
             )
 
     def start(self) -> None:
         if self._threads:
             return
+        self._stop_event.clear()
         for wid, status in self._workers.items():
             target = (
                 self._producer_loop if status.role == "PRODUCER" else self._consumer_loop
@@ -109,7 +119,10 @@ class ProducerConsumerSimulation:
             t = threading.Thread(target=target, args=(wid,), name=wid, daemon=True)
             self._threads.append(t)
             t.start()
-        self._record_log("Simulation initialized in PAUSE mode.", {"type": "INIT"})
+        self._record_log(
+            f"Simulation initialized in PAUSE mode (Capacity={self.capacity}, P={self.num_producers}, C={self.num_consumers}).",
+            {"type": "INIT"},
+        )
         self._emit_snapshot()
 
     def stop(self) -> None:
@@ -119,6 +132,44 @@ class ProducerConsumerSimulation:
         for t in self._threads:
             t.join(timeout=1.0)
         self._threads.clear()
+
+    def reconfigure(
+        self,
+        capacity: Optional[int] = None,
+        num_producers: Optional[int] = None,
+        num_consumers: Optional[int] = None,
+        producer_delay: Optional[float] = None,
+        consumer_delay: Optional[float] = None,
+        keep_playing: bool = False,
+    ) -> None:
+        was_playing = keep_playing or (self._mode == SimulationMode.PLAY)
+        self.stop()
+
+        with self._state_lock:
+            if capacity is not None:
+                self.capacity = max(2, min(12, int(capacity)))
+            if num_producers is not None:
+                self.num_producers = max(1, min(6, int(num_producers)))
+            if num_consumers is not None:
+                self.num_consumers = max(1, min(6, int(num_consumers)))
+            if producer_delay is not None:
+                self.producer_delay = max(0.2, min(6.0, float(producer_delay)))
+            if consumer_delay is not None:
+                self.consumer_delay = max(0.2, min(6.0, float(consumer_delay)))
+
+            self.buffer = []
+            self._item_counter = 0
+            self.empty = threading.Semaphore(self.capacity)
+            self.full = threading.Semaphore(0)
+            self.mutex = threading.Lock()
+            self._empty_value = self.capacity
+            self._full_value = 0
+            self._mutex_owner = None
+            self._step_budget = 0
+            self._mode = SimulationMode.PLAY if was_playing else SimulationMode.PAUSE
+            self._init_workers()
+
+        self.start()
 
     def play(self) -> None:
         with self._mode_condition:
@@ -137,7 +188,7 @@ class ProducerConsumerSimulation:
         self._emit_snapshot()
 
     def step_forward(self, steps: int = 1) -> None:
-        count = max(1, steps)
+        count = max(1, int(steps))
         with self._mode_condition:
             self._mode = SimulationMode.STEP
             self._step_budget += count
@@ -147,8 +198,12 @@ class ProducerConsumerSimulation:
 
     def set_role_speed(self, role: str, delay: float) -> None:
         role_upper = role.upper()
-        safe_delay = max(0.15, min(5.0, float(delay)))
+        safe_delay = max(0.2, min(6.0, float(delay)))
         with self._state_lock:
+            if role_upper == "PRODUCER":
+                self.producer_delay = safe_delay
+            elif role_upper == "CONSUMER":
+                self.consumer_delay = safe_delay
             for status in self._workers.values():
                 if status.role == role_upper:
                     status.delay = safe_delay
@@ -172,7 +227,12 @@ class ProducerConsumerSimulation:
         return False
 
     def _set_worker_state(
-        self, wid: str, state: ThreadState, reason: str, action: Optional[str] = None
+        self,
+        wid: str,
+        state: ThreadState,
+        reason: str,
+        action: Optional[str] = None,
+        emit: bool = True,
     ) -> None:
         with self._state_lock:
             ws = self._workers[wid]
@@ -180,7 +240,8 @@ class ProducerConsumerSimulation:
             ws.reason = reason
             if action is not None:
                 ws.last_action = action
-        self._emit_snapshot()
+        if emit:
+            self._emit_snapshot()
 
     def _get_worker_delay(self, wid: str) -> float:
         with self._state_lock:
@@ -207,6 +268,8 @@ class ProducerConsumerSimulation:
                 full_count=self._full_value,
                 mutex_locked=self._mutex_owner is not None,
                 mutex_owner=self._mutex_owner,
+                num_producers=self.num_producers,
+                num_consumers=self.num_consumers,
                 workers={
                     k: WorkerStatus(
                         worker_id=v.worker_id,
@@ -232,7 +295,7 @@ class ProducerConsumerSimulation:
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
-                "Blocked on wait(empty): buffer is full (prevents Overflow)",
+                "ينتظر wait(empty): المخزن ممتلئ (منع Overflow)",
                 "wait(empty)",
             )
             self.empty.acquire()
@@ -240,46 +303,45 @@ class ProducerConsumerSimulation:
                 self.empty.release()
                 break
 
-            with self._state_lock:
-                self._empty_value = max(0, self._empty_value - 1)
-
             # 2) Enter Critical Section via `mutex` to prevent Race Condition
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
-                "Blocked on wait(mutex): another thread holds critical section",
+                "ينتظر wait(mutex): خيط آخر داخل القسم الحرج",
                 "wait(mutex)",
             )
             with self.mutex:
                 with self._state_lock:
+                    self._empty_value = max(0, self._empty_value - 1)
                     self._mutex_owner = wid
                 self._set_worker_state(
                     wid,
                     ThreadState.RUNNING,
-                    "Inside Critical Section: writing item to bounded buffer",
+                    "داخل القسم الحرج: إضافة عنصر إلى المخزن المحدود",
                     "Produce -> Buffer",
                 )
+                time.sleep(min(0.45, self._get_worker_delay(wid) * 0.35))
                 with self._state_lock:
                     self._item_counter += 1
                     item = f"{wid}#{self._item_counter}"
                     self.buffer.append(item)
+                    self._full_value = min(self.capacity, len(self.buffer))
+                    self._empty_value = max(0, self.capacity - len(self.buffer))
                 self._record_log(
-                    f"{wid} inserted {item} into Critical Section ({len(self.buffer)}/{self.capacity})",
+                    f"{wid} أضاف {item} داخل القسم الحرج ({len(self.buffer)}/{self.capacity})",
                     {"type": "PRODUCE", "worker": wid, "item": item, "index": len(self.buffer) - 1},
                 )
                 self._emit_snapshot()
-                time.sleep(self._get_worker_delay(wid))
+                time.sleep(max(0.2, self._get_worker_delay(wid) * 0.65))
                 with self._state_lock:
                     self._mutex_owner = None
 
             # 3) Signal `full` semaphore that a new item is ready
             self.full.release()
-            with self._state_lock:
-                self._full_value = min(self.capacity, self._full_value + 1)
             self._set_worker_state(
                 wid,
                 ThreadState.RUNNING,
-                "Executed signal(full): item available for consumers",
+                "نفّذ signal(full): عنصر جديد جاهز للاستهلاك",
                 "signal(full)",
             )
 
@@ -292,7 +354,7 @@ class ProducerConsumerSimulation:
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
-                "Blocked on wait(full): buffer is empty (prevents Underflow)",
+                "ينتظر wait(full): المخزن فارغ (منع Underflow)",
                 "wait(full)",
             )
             self.full.acquire()
@@ -300,43 +362,43 @@ class ProducerConsumerSimulation:
                 self.full.release()
                 break
 
-            with self._state_lock:
-                self._full_value = max(0, self._full_value - 1)
-
             # 2) Enter Critical Section via `mutex` to consume item safely
             self._set_worker_state(
                 wid,
                 ThreadState.BLOCKED,
-                "Blocked on wait(mutex): waiting for exclusive buffer access",
+                "ينتظر wait(mutex): بانتظار دخول القسم الحرج بأمان",
                 "wait(mutex)",
             )
             with self.mutex:
                 with self._state_lock:
+                    self._full_value = max(0, self._full_value - 1)
                     self._mutex_owner = wid
                 self._set_worker_state(
                     wid,
                     ThreadState.RUNNING,
-                    "Inside Critical Section: consuming item from bounded buffer",
+                    "داخل القسم الحرج: سحب عنصر من المخزن المحدود",
                     "Consume <- Buffer",
                 )
+                time.sleep(min(0.45, self._get_worker_delay(wid) * 0.35))
                 with self._state_lock:
-                    item = self.buffer.pop(0)
-                self._record_log(
-                    f"{wid} consumed {item} from Critical Section ({len(self.buffer)}/{self.capacity})",
-                    {"type": "CONSUME", "worker": wid, "item": item},
-                )
+                    item = self.buffer.pop(0) if self.buffer else None
+                    self._full_value = len(self.buffer)
+                    self._empty_value = max(0, self.capacity - len(self.buffer))
+                if item is not None:
+                    self._record_log(
+                        f"{wid} سحب {item} من القسم الحرج ({len(self.buffer)}/{self.capacity})",
+                        {"type": "CONSUME", "worker": wid, "item": item},
+                    )
                 self._emit_snapshot()
-                time.sleep(self._get_worker_delay(wid))
+                time.sleep(max(0.2, self._get_worker_delay(wid) * 0.65))
                 with self._state_lock:
                     self._mutex_owner = None
 
             # 3) Signal `empty` semaphore that a slot is now free
             self.empty.release()
-            with self._state_lock:
-                self._empty_value = min(self.capacity, self._empty_value + 1)
             self._set_worker_state(
                 wid,
                 ThreadState.RUNNING,
-                "Executed signal(empty): free slot returned to buffer",
+                "نفّذ signal(empty): أُعيدت خانة فارغة إلى المخزن",
                 "signal(empty)",
             )
