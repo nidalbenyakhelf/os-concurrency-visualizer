@@ -141,7 +141,6 @@ class SimulationController:
             theme_updates = parsed.payload.get("theme", {})
             applied_changes = {"controls": controls, "theme": theme_updates}
 
-            # إذا كان السؤال يطلب شرحًا أيضًا بجانب الأمر
             query = str(parsed.payload.get("query", ""))
             if any(k in query.lower() for k in ("لماذا", "كيف", "اشرح", "شرح", "خطوة")):
                 extra_explain = answer_concept(query, state=self.get_state(), history=history_snapshot)
