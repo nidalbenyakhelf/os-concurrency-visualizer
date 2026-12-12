@@ -80,7 +80,7 @@ def _call_local_llama(
         method="POST",
     )
     try:
-        with urlopen(req, timeout=8) as resp:
+        with urlopen(req, timeout=12) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             reply = (data.get("message") or {}).get("content", "").strip()
             return reply or None
