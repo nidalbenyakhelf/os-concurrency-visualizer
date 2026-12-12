@@ -10,6 +10,11 @@ const chatStream = document.getElementById("chat-stream");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 
+const btnTogglePlay = document.getElementById("btn-toggle-play");
+const btnStep = document.getElementById("btn-step");
+const btnMoreProducers = document.getElementById("btn-more-producers");
+const btnMoreConsumers = document.getElementById("btn-more-consumers");
+
 const semEmptyVal = document.getElementById("sem-empty-val");
 const semFullVal = document.getElementById("sem-full-val");
 const semMutexVal = document.getElementById("sem-mutex-val");
@@ -20,12 +25,21 @@ const semMutexCard = document.getElementById("sem-mutex-card");
 
 const producerDelayInput = document.getElementById("producer-delay");
 const consumerDelayInput = document.getElementById("consumer-delay");
+const producersCountInput = document.getElementById("producers-count-input");
+const consumersCountInput = document.getElementById("consumers-count-input");
 const capacityInput = document.getElementById("capacity-input");
 
+let currentMode = "PAUSE";
 let lastTick = -1;
 let prevEmpty = null;
 let prevFull = null;
+let prevCapacity = -1;
+let prevSlots = [];
 let topZ = 35;
+
+function isMobileView() {
+  return window.innerWidth < 768;
+}
 
 function bumpSem(card) {
   card.classList.remove("bump");
@@ -41,11 +55,76 @@ function appendBubble(sender, text) {
   chatStream.scrollTop = chatStream.scrollHeight;
 }
 
+function applyTheme(theme) {
+  if (!theme || typeof theme !== "object") return;
+  const root = document.documentElement;
+  if (theme.filledSlotColor) {
+    root.style.setProperty("--filled-slot", theme.filledSlotColor);
+  }
+  if (theme.bgSage) {
+    root.style.setProperty("--bg-sage", theme.bgSage);
+  }
+  if (theme.runningColor) {
+    root.style.setProperty("--running", theme.runningColor);
+  }
+  if (theme.blockedColor) {
+    root.style.setProperty("--blocked", theme.blockedColor);
+  }
+  if (theme.accentPrimary) {
+    root.style.setProperty("--accent-orange", theme.accentPrimary);
+  }
+  if (theme.windows && typeof theme.windows === "object") {
+    Object.entries(theme.windows).forEach(([winId, shouldOpen]) => {
+      const win = document.getElementById(winId);
+      if (!win) return;
+      if (shouldOpen) {
+        win.classList.add("open");
+        topZ += 1;
+        win.style.zIndex = String(topZ);
+      } else {
+        win.classList.remove("open");
+      }
+    });
+  }
+}
+
+function syncBufferSlots(items, capacity) {
+  if (capacity !== prevCapacity || bufferSlots.children.length !== capacity) {
+    bufferSlots.innerHTML = "";
+    for (let i = 0; i < capacity; i += 1) {
+      const cell = document.createElement("div");
+      cell.dataset.index = String(i);
+      bufferSlots.appendChild(cell);
+    }
+    prevCapacity = capacity;
+    prevSlots = [];
+  }
+
+  for (let i = 0; i < capacity; i += 1) {
+    const cell = bufferSlots.children[i];
+    const nextVal = i < items.length ? String(items[i]) : "";
+    const prevVal = prevSlots[i] || "";
+
+    if (nextVal !== prevVal) {
+      if (nextVal) {
+        cell.className = "buf-cell filled";
+        cell.textContent = nextVal;
+      } else {
+        cell.className = "buf-cell";
+        cell.textContent = `خانة ${i + 1}\nفارغة`;
+      }
+      prevSlots[i] = nextVal;
+    }
+  }
+}
+
 function renderState(state) {
   if (!state || !state.workers) return;
 
-  modePill.textContent = state.mode;
+  currentMode = state.mode || "PAUSE";
+  modePill.textContent = currentMode;
   tickPill.textContent = `TICK #${state.tick}`;
+  btnTogglePlay.textContent = currentMode === "PLAY" ? "⏸ إيقاف مؤقت" : "▶ تشغيل";
 
   const emptyCount = Number(state.empty_count ?? 0);
   const fullCount = Number(state.full_count ?? 0);
@@ -64,28 +143,24 @@ function renderState(state) {
   } else {
     semMutexCard.classList.remove("locked");
     semMutexVal.textContent = "FREE";
-    semMutexSub.textContent = "القسم الحرج متاح";
+    semMutexSub.textContent = "القسم الحرج (Critical Section) متاح";
   }
 
   const items = state.buffer || [];
-  const capacity = Number(state.capacity || 0);
+  const capacity = Number(state.capacity || 4);
   bufferCounter.textContent = `${items.length} / ${capacity}`;
+
   if (document.activeElement !== capacityInput && capacity > 0) {
     capacityInput.value = String(capacity);
   }
-
-  bufferSlots.innerHTML = "";
-  for (let i = 0; i < capacity; i += 1) {
-    const cell = document.createElement("div");
-    if (i < items.length) {
-      cell.className = "buf-cell filled";
-      cell.textContent = items[i];
-    } else {
-      cell.className = "buf-cell";
-      cell.textContent = `Slot ${i + 1}\nفارغ`;
-    }
-    bufferSlots.appendChild(cell);
+  if (document.activeElement !== producersCountInput && state.num_producers) {
+    producersCountInput.value = String(state.num_producers);
   }
+  if (document.activeElement !== consumersCountInput && state.num_consumers) {
+    consumersCountInput.value = String(state.num_consumers);
+  }
+
+  syncBufferSlots(items, capacity);
 
   producersMini.innerHTML = "";
   consumersMini.innerHTML = "";
@@ -153,6 +228,9 @@ async function sendPrompt(text) {
   if (res.ok) {
     const data = await res.json();
     appendBubble("bot", data.reply);
+    if (data.theme) {
+      applyTheme(data.theme);
+    }
     if (data.state) {
       renderState(data.state);
     }
@@ -170,7 +248,6 @@ async function pollState() {
   }
 }
 
-// Floating windows toggle and drag
 document.querySelectorAll("[data-open-win]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const win = document.getElementById(btn.dataset.openWin);
@@ -198,6 +275,7 @@ document.querySelectorAll(".floating-win").forEach((win) => {
   if (!bar) return;
 
   bar.addEventListener("mousedown", (e) => {
+    if (isMobileView()) return;
     if (e.target.closest("button")) return;
     const rect = win.getBoundingClientRect();
     const offsetX = e.clientX - rect.left;
@@ -222,26 +300,61 @@ document.querySelectorAll(".floating-win").forEach((win) => {
   });
 });
 
-document.getElementById("btn-play").addEventListener("click", () => sendControl({ action: "PLAY" }));
-document.getElementById("btn-pause").addEventListener("click", () => sendControl({ action: "PAUSE" }));
-document.getElementById("btn-step").addEventListener("click", () => sendControl({ action: "STEP", steps: 1 }));
+btnTogglePlay.addEventListener("click", () => {
+  sendControl({ action: currentMode === "PLAY" ? "PAUSE" : "PLAY" });
+});
+
+btnStep.addEventListener("click", () => {
+  sendControl({ action: "STEP", steps: 1 });
+});
+
+btnMoreProducers.addEventListener("click", () => {
+  sendControl({
+    action: "RECONFIGURE",
+    capacity: 4,
+    num_producers: 4,
+    num_consumers: 1,
+    producer_delay: 0.6,
+    consumer_delay: 2.6,
+    keep_playing: true,
+  });
+});
+
+btnMoreConsumers.addEventListener("click", () => {
+  sendControl({
+    action: "RECONFIGURE",
+    capacity: 4,
+    num_producers: 1,
+    num_consumers: 4,
+    producer_delay: 2.6,
+    consumer_delay: 0.6,
+    keep_playing: true,
+  });
+});
 
 document.getElementById("btn-apply-speed").addEventListener("click", async () => {
   await sendControl({
     action: "SET_SPEED",
     role: "PRODUCER",
-    delay: parseFloat(producerDelayInput.value) || 1.0,
+    delay: parseFloat(producerDelayInput.value) || 1.5,
   });
   await sendControl({
     action: "SET_SPEED",
     role: "CONSUMER",
-    delay: parseFloat(consumerDelayInput.value) || 1.2,
+    delay: parseFloat(consumerDelayInput.value) || 1.8,
   });
 });
 
-document.getElementById("btn-apply-capacity").addEventListener("click", async () => {
-  const cap = Math.max(2, Math.min(12, parseInt(capacityInput.value, 10) || 6));
-  await sendControl({ action: "SET_CAPACITY", capacity: cap });
+document.getElementById("btn-apply-config").addEventListener("click", async () => {
+  const cap = Math.max(2, Math.min(12, parseInt(capacityInput.value, 10) || 4));
+  const pCount = Math.max(1, Math.min(6, parseInt(producersCountInput.value, 10) || 2));
+  const cCount = Math.max(1, Math.min(6, parseInt(consumersCountInput.value, 10) || 2));
+  await sendControl({
+    action: "RECONFIGURE",
+    capacity: cap,
+    num_producers: pCount,
+    num_consumers: cCount,
+  });
 });
 
 document.querySelectorAll(".pill-btn[data-prompt]").forEach((btn) => {
@@ -257,7 +370,7 @@ chatForm.addEventListener("submit", async (e) => {
 
 appendBubble(
   "bot",
-  "أهلاً بك! اسحب نوافذ الأدوات أو أغلقها، واسألني عن Semaphores و Critical Section أو أرسل أمراً للتحكم بالسرعة."
+  "أهلاً بك! أنا مساعد مشروع محاكاة التزامن (Producer–Consumer) المحلي. يمكنني شرح الخطوات خطوة بخطوة وتعديل السرعات والسعة والخيوط والألوان والنوافذ."
 );
 pollState();
 setInterval(pollState, 350);
