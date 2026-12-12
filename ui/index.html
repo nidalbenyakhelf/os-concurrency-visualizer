@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OS Concurrency Desktop — Producer &amp; Consumer</title>
+  <title>محاكاة التزامن — المنتج والمستهلك (Producer–Consumer)</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -17,15 +17,16 @@
         <path d="M41 39 Q45 43 49 39" fill="none" stroke="#262a22" stroke-width="2.5" stroke-linecap="round"/>
       </svg>
       <div>
-        <span class="app-title">BufferOS Desktop</span>
-        <span class="app-tag">Producer–Consumer &amp; Semaphores</span>
+        <span class="app-title">منصة محاكاة التزامن (BufferOS)</span>
+        <span class="app-tag">المنتج والمستهلك (Producer–Consumer) · رف التقديم (Bounded Buffer)</span>
       </div>
     </div>
 
     <div class="quick-controls">
-      <button id="btn-play" class="win-btn primary" type="button">▶ تشغيل</button>
-      <button id="btn-pause" class="win-btn" type="button">⏸ إيقاف</button>
-      <button id="btn-step" class="win-btn accent" type="button">⏭ خطوة</button>
+      <button id="btn-toggle-play" class="win-btn primary" type="button">▶ تشغيل</button>
+      <button id="btn-step" class="win-btn accent" type="button">⏭ خطوة (Step)</button>
+      <button id="btn-more-producers" class="win-btn" type="button">⬆ منتجون أكثر</button>
+      <button id="btn-more-consumers" class="win-btn" type="button">⬇ مستهلكون أكثر</button>
       <span id="mode-pill" class="status-pill">PAUSE</span>
       <span id="tick-pill" class="status-pill">TICK #0</span>
     </div>
@@ -51,7 +52,7 @@
           <line x1="11" y1="22" x2="25" y2="22" stroke="#262a22" stroke-width="2.2" stroke-linecap="round"/>
           <circle cx="21" cy="22" r="3" fill="#5a8f69" stroke="#262a22" stroke-width="2"/>
         </svg>
-        <span>السرعة والسعة</span>
+        <span>الإعدادات</span>
       </button>
 
       <button class="dock-item" type="button" data-open-win="win-threads">
@@ -77,7 +78,7 @@
     <main class="stage-area">
       <section class="os-window stage-window">
         <div class="win-titlebar">
-          <span class="win-title">🌱 مسرح المحاكاة الحي — Bounded Buffer &amp; Semaphores</span>
+          <span class="win-title">🍽️ مسرح المحاكاة الحي — مطبخ المطعم والمخزن المحدود (Bounded Buffer)</span>
           <div class="win-dots">
             <span class="dot"></span>
             <span class="dot"></span>
@@ -89,18 +90,18 @@
           <div class="sem-row">
             <div id="sem-empty-card" class="sem-chip">
               <span class="sem-k">empty</span>
-              <strong id="sem-empty-val" class="sem-n">6</strong>
-              <span class="sem-d">أماكن متاحة (يمنع Overflow)</span>
+              <strong id="sem-empty-val" class="sem-n">4</strong>
+              <span class="sem-d">خانة متاحة على الرف (يمنع Buffer Overflow)</span>
             </div>
             <div id="sem-full-card" class="sem-chip">
               <span class="sem-k">full</span>
               <strong id="sem-full-val" class="sem-n">0</strong>
-              <span class="sem-d">عناصر جاهزة (يمنع Underflow)</span>
+              <span class="sem-d">وجبة جاهزة للسحب (يمنع Buffer Underflow)</span>
             </div>
             <div id="sem-mutex-card" class="sem-chip">
               <span class="sem-k">mutex</span>
               <strong id="sem-mutex-val" class="sem-n">FREE</strong>
-              <span id="sem-mutex-sub" class="sem-d">القسم الحرج متاح</span>
+              <span id="sem-mutex-sub" class="sem-d">القسم الحرج (Critical Section) متاح</span>
             </div>
           </div>
 
@@ -113,15 +114,15 @@
                   <circle cx="25" cy="18" r="2.2" fill="#262a22"/>
                   <path d="M15 25 Q20 29 25 25" fill="none" stroke="#262a22" stroke-width="2.2" stroke-linecap="round"/>
                 </svg>
-                <span>المنتجون (Producers)</span>
+                <span>المنتجون / الطباخون (Producers)</span>
               </div>
               <div id="producers-mini" class="role-mini-list"></div>
             </div>
 
             <div class="lane-center">
               <div class="lane-heading center-head">
-                <span>المخزن المحدود (Critical Section)</span>
-                <span id="buffer-counter" class="mini-counter">0 / 6</span>
+                <span>رف التقديم / المخزن المحدود (Critical Section)</span>
+                <span id="buffer-counter" class="mini-counter">0 / 4</span>
               </div>
               <div id="buffer-slots" class="slots-stage"></div>
             </div>
@@ -134,7 +135,7 @@
                   <circle cx="25" cy="18" r="2.2" fill="#262a22"/>
                   <path d="M15 24 Q20 28 25 24" fill="none" stroke="#262a22" stroke-width="2.2" stroke-linecap="round"/>
                 </svg>
-                <span>المستهلكون (Consumers)</span>
+                <span>المستهلكون / النُدُل (Consumers)</span>
               </div>
               <div id="consumers-mini" class="role-mini-list"></div>
             </div>
@@ -142,53 +143,61 @@
         </div>
       </section>
 
-      <!-- نافذة عائمة: المساعد التفاعلي -->
-      <section id="win-assistant" class="os-window floating-win open" style="top: 34px; left: 32px; width: 390px;">
+      <!-- نافذة عائمة: المساعد الذكي المحلي (Llama) -->
+      <section id="win-assistant" class="os-window floating-win open" style="top: 34px; left: 32px; width: 400px;">
         <div class="win-titlebar draggable-bar">
-          <span class="win-title">🦊 مساعد نظام التشغيل التفاعلي</span>
+          <span class="win-title">🦙 مساعد المشروع المحلي (Llama)</span>
           <div class="win-actions">
             <button class="win-close" type="button" data-close-win="win-assistant">×</button>
           </div>
         </div>
         <div class="win-body">
           <div class="prompt-pills">
-            <button class="pill-btn" type="button" data-prompt="اشرح لي السيمافور و mutex">Semaphores &amp; mutex</button>
-            <button class="pill-btn" type="button" data-prompt="ماذا يحدث الآن داخل المحاكاة؟">حالة المحاكاة</button>
-            <button class="pill-btn" type="button" data-prompt="أبطئ المنتجين">أبطئ المنتجين</button>
-            <button class="pill-btn" type="button" data-prompt="سرّع المستهلكين">سرّع المستهلكين</button>
+            <button class="pill-btn" type="button" data-prompt="اشرح لي ما يحدث خطوة بخطوة">شرح خطوة بخطوة</button>
+            <button class="pill-btn" type="button" data-prompt="أبطئ المنتجين وسرّع المستهلكين">أبطئ المنتجين وسرّع المستهلكين</button>
+            <button class="pill-btn" type="button" data-prompt="بدل لون الخانات إلى أزرق">لون الخانات أزرق</button>
+            <button class="pill-btn" type="button" data-prompt="منتجون أكثر">سيناريو منتجون أكثر</button>
           </div>
           <div id="chat-stream" class="chat-box"></div>
           <form id="chat-form" class="chat-form">
-            <input id="chat-input" type="text" placeholder="اسأل عن مفهوم أو اكتب أمراً..." autocomplete="off" />
+            <input id="chat-input" type="text" placeholder="اطلب شرحًا خطوة بخطوة أو تحكمًا بالمحاكاة واللون..." autocomplete="off" />
             <button type="submit" class="win-btn primary">إرسال</button>
           </form>
         </div>
       </section>
 
-      <!-- نافذة عائمة: التحكم بالسرعات والسعة -->
-      <section id="win-controls" class="os-window floating-win" style="top: 85px; left: 120px; width: 340px;">
+      <!-- نافذة عائمة: التحكم بالسرعات والسعة وعدد الخيوط -->
+      <section id="win-controls" class="os-window floating-win" style="top: 85px; left: 120px; width: 350px;">
         <div class="win-titlebar draggable-bar">
-          <span class="win-title">🎛️ ضبط السرعات والسعة</span>
+          <span class="win-title">🎛️ ضبط السرعة والسعة والخيوط</span>
           <div class="win-actions">
             <button class="win-close" type="button" data-close-win="win-controls">×</button>
           </div>
         </div>
         <div class="win-body form-stack">
           <label class="field-row">
-            <span>تأخير المنتجين (s)</span>
-            <input id="producer-delay" type="number" step="0.1" min="0.15" max="5.0" value="1.0" />
+            <span>تأخير المنتجين (ثانية)</span>
+            <input id="producer-delay" type="number" step="0.1" min="0.2" max="6.0" value="1.5" />
           </label>
           <label class="field-row">
-            <span>تأخير المستهلكين (s)</span>
-            <input id="consumer-delay" type="number" step="0.1" min="0.15" max="5.0" value="1.2" />
+            <span>تأخير المستهلكين (ثانية)</span>
+            <input id="consumer-delay" type="number" step="0.1" min="0.2" max="6.0" value="1.8" />
           </label>
           <button id="btn-apply-speed" class="win-btn primary full" type="button">حفظ السرعات</button>
           <hr class="soft-hr" />
           <label class="field-row">
-            <span>عدد مربعات المخزن</span>
-            <input id="capacity-input" type="number" min="2" max="12" value="6" />
+            <span>عدد المنتجين (Producers)</span>
+            <input id="producers-count-input" type="number" min="1" max="6" value="2" />
           </label>
-          <button id="btn-apply-capacity" class="win-btn accent full" type="button">إعادة ضبط بالسعة الجديدة</button>
+          <label class="field-row">
+            <span>عدد المستهلكين (Consumers)</span>
+            <input id="consumers-count-input" type="number" min="1" max="6" value="2" />
+          </label>
+          <label class="field-row">
+            <span>سعة المخزن / الرف (Capacity)</span>
+            <input id="capacity-input" type="number" min="2" max="12" value="4" />
+          </label>
+          <button id="btn-apply-config" class="win-btn accent full" type="button">تطبيق السعة وعدد الخيوط</button>
         </div>
       </section>
 
