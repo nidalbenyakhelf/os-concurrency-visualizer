@@ -5,7 +5,7 @@ import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from assistant.intent_parser import parse_command
+from assistant.intent_parser import is_in_project_scope, parse_command
 from assistant.knowledge_base import answer_concept
 from core.simulation import ProducerConsumerSimulation, SimulationSnapshot
 
@@ -18,11 +18,11 @@ class SimulationController:
         self._latest_state: Dict[str, Any] = {}
         self._chat_history: List[Dict[str, str]] = []
         self.sim = ProducerConsumerSimulation(
-            capacity=6,
+            capacity=4,
             num_producers=2,
             num_consumers=2,
-            producer_delay=1.0,
-            consumer_delay=1.2,
+            producer_delay=1.5,
+            consumer_delay=1.8,
             on_update=self._on_snapshot,
         )
         self.sim.start()
@@ -38,6 +38,8 @@ class SimulationController:
                 "full_count": snap.full_count,
                 "mutex_locked": snap.mutex_locked,
                 "mutex_owner": snap.mutex_owner,
+                "num_producers": snap.num_producers,
+                "num_consumers": snap.num_consumers,
                 "workers": {
                     wid: {
                         "worker_id": w.worker_id,
@@ -60,14 +62,24 @@ class SimulationController:
     def _current_delays(self) -> Dict[str, float]:
         state = self.get_state()
         workers = state.get("workers", {})
-        delays: Dict[str, float] = {}
+        delays: Dict[str, float] = {
+            "PRODUCER": float(state.get("producer_delay", 1.5)) if "producer_delay" in state else 1.5,
+            "CONSUMER": float(state.get("consumer_delay", 1.8)) if "consumer_delay" in state else 1.8,
+        }
         for w in workers.values():
             role = w.get("role")
-            if role and role not in delays:
-                delays[role] = float(w.get("delay", 1.0))
+            if role in delays:
+                delays[role] = float(w.get("delay", delays[role]))
         return delays
 
-    def apply_control(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _current_counts(self) -> Dict[str, int]:
+        state = self.get_state()
+        return {
+            "PRODUCERS": int(state.get("num_producers", 2)),
+            "CONSUMERS": int(state.get("num_consumers", 2)),
+        }
+
+    def _execute_single_control(self, payload: Dict[str, Any]) -> None:
         action = str(payload.get("action", "")).upper()
         if action == "PLAY":
             self.sim.play()
@@ -78,55 +90,67 @@ class SimulationController:
             self.sim.step_forward(steps=steps)
         elif action == "SET_SPEED":
             role = str(payload.get("role", "")).upper()
-            delay = float(payload.get("delay", 1.0))
+            delay = float(payload.get("delay", 1.5))
             if role in ("PRODUCER", "CONSUMER"):
                 self.sim.set_role_speed(role, delay)
-        elif action == "SET_CAPACITY":
-            new_cap = max(2, min(12, int(payload.get("capacity", 6))))
-            delays = self._current_delays()
-            self.sim.stop()
-            self.sim = ProducerConsumerSimulation(
-                capacity=new_cap,
-                num_producers=2,
-                num_consumers=2,
-                producer_delay=delays.get("PRODUCER", 1.0),
-                consumer_delay=delays.get("CONSUMER", 1.2),
-                on_update=self._on_snapshot,
+        elif action in ("SET_CAPACITY", "RECONFIGURE"):
+            self.sim.reconfigure(
+                capacity=payload.get("capacity"),
+                num_producers=payload.get("num_producers"),
+                num_consumers=payload.get("num_consumers"),
+                producer_delay=payload.get("producer_delay"),
+                consumer_delay=payload.get("consumer_delay"),
+                keep_playing=bool(payload.get("keep_playing", False)),
             )
-            self.sim.start()
+
+    def apply_control(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self._execute_single_control(payload)
         return self.get_state()
 
     def handle_chat(self, message: str) -> Dict[str, Any]:
         current_state = self.get_state()
+        if not is_in_project_scope(message):
+            refusal = (
+                "عذرًا، أنا نموذج مخصص لمشروع **محاكاة التزامن (Producer–Consumer)** فقط، "
+                "ولا أجيب عن أي أسئلة أو معلومات خارج هذا المشروع."
+            )
+            return {
+                "reply": refusal,
+                "action_type": "OUT_OF_SCOPE",
+                "applied_changes": None,
+                "theme": {},
+                "state": current_state,
+            }
+
         with self._lock:
             self._chat_history.append({"role": "user", "content": message})
             history_snapshot = list(self._chat_history)
 
-        parsed = parse_command(message, current_delays=self._current_delays())
+        parsed = parse_command(
+            message,
+            current_delays=self._current_delays(),
+            current_counts=self._current_counts(),
+        )
         applied_changes: Optional[Dict[str, Any]] = None
+        theme_updates: Dict[str, Any] = {}
 
-        if parsed.action_type == "PLAY":
-            self.sim.play()
-            reply = parsed.message
-            applied_changes = {"mode": "PLAY"}
-        elif parsed.action_type == "PAUSE":
-            self.sim.pause()
-            reply = parsed.message
-            applied_changes = {"mode": "PAUSE"}
-        elif parsed.action_type == "STEP":
-            steps = int(parsed.payload.get("steps", 1))
-            self.sim.step_forward(steps=steps)
-            reply = parsed.message
-            applied_changes = {"step": steps}
-        elif parsed.action_type == "SET_SPEED":
-            speeds = parsed.payload.get("speeds", {})
-            for role, delay in speeds.items():
-                self.sim.set_role_speed(role, float(delay))
-            reply = parsed.message
-            applied_changes = {"speeds": speeds}
+        if parsed.action_type == "CONTROL_AND_THEME":
+            controls = parsed.payload.get("controls", [])
+            for ctrl in controls:
+                self._execute_single_control(ctrl)
+            theme_updates = parsed.payload.get("theme", {})
+            applied_changes = {"controls": controls, "theme": theme_updates}
+
+            # إذا كان السؤال يطلب شرحًا أيضًا بجانب الأمر
+            query = str(parsed.payload.get("query", ""))
+            if any(k in query.lower() for k in ("لماذا", "كيف", "اشرح", "شرح", "خطوة")):
+                extra_explain = answer_concept(query, state=self.get_state(), history=history_snapshot)
+                reply = f"{parsed.message}\n\n{extra_explain}"
+            else:
+                reply = parsed.message
         else:
             query = str(parsed.payload.get("query", message))
-            reply = answer_concept(query, state=current_state, history=history_snapshot)
+            reply = answer_concept(query, state=self.get_state(), history=history_snapshot)
 
         with self._lock:
             self._chat_history.append({"role": "assistant", "content": reply})
@@ -136,6 +160,7 @@ class SimulationController:
             "reply": reply,
             "action_type": parsed.action_type,
             "applied_changes": applied_changes,
+            "theme": theme_updates,
             "state": self.get_state(),
         }
 
