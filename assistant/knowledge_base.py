@@ -1,80 +1,117 @@
+import json
+import os
 from typing import Any, Dict, List, Optional
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
+from assistant.intent_parser import is_in_project_scope
 
-CONCEPT_DETAILS: Dict[str, Dict[str, str]] = {
-    "critical_section": {
-        "title": "القسم الحرج (Critical Section)",
-        "body": (
-            "هو مقطع الكود الذي يقرأ أو يعدّل مورداً مشتركاً (هنا مصفوفة المخزن المحدود `buffer`). "
-            "إذا دخل أكثر من خيط في اللحظة نفسها دون تنسيق قد يحدث تلف للبيانات أو تضارب في المؤشرات."
-        ),
-        "example": "إضافة عنصر `self.buffer.append(item)` أو سحبه `self.buffer.pop(0)` يجب أن تكون محمية بـ `mutex`.",
-    },
-    "semaphore": {
-        "title": "السيمافور و Mutex (Semaphores & Mutual Exclusion)",
-        "body": (
-            "نستخدم هنا ثلاثة عناصر مزامنة:\n"
-            "• `empty`: عدّاد يبدأ بسعة المخزن (`capacity`) ويمنع المنتِج من الكتابة عندما يمتلئ المخزن (`Buffer Overflow`).\n"
-            "• `full`: عدّاد يبدأ بـ `0` ويمنع المستهلِك من السحب عندما يكون المخزن فارغاً (`Buffer Underflow`).\n"
-            "• `mutex`: قفل ثنائي يضمن دخول خيط واحد فقط إلى القسم الحرج في كل مرة (`Race Condition`)."
-        ),
-        "example": "المنتِج ينفّذ `wait(empty)` ثم `wait(mutex)` ثم يُعدّل المخزن ثم `signal(mutex)` ثم `signal(full)`.",
-    },
-    "race_condition": {
-        "title": "حالة السباق (Race Condition)",
-        "body": (
-            "تحدث عندما تعتمد نتيجة التنفيذ على توقيت تبديل الخيوط (`Thread Scheduling`) غير المتوقع. "
-            "بدون قفل `mutex` قد يتداخل منتِجان أو مستهلِكان في تعديل المخزن والعدّادات في الوقت نفسه."
-        ),
-        "example": "خيطان يقرآن حجم المخزن معاً في اللحظة ذاتها ثم يكتبان في الخانة نفسها.",
-    },
-    "overflow_underflow": {
-        "title": "الفيض والنقص (Buffer Overflow & Underflow)",
-        "body": (
-            "• **Overflow:** محاولة وضع عنصر جديد في مخزن ممتلئ بالكامل؛ يمنعها `wait(empty)` بحجب المنتِج (`BLOCKED`).\n"
-            "• **Underflow:** محاولة سحب عنصر من مخزن فارغ؛ يمنعها `wait(full)` بحجب المستهلِك (`BLOCKED`)."
-        ),
-        "example": "عندما يصل المخزن إلى `6/6`، يصبح `empty = 0` فينتظر المنتِج حتى يستهلك مستهلِك عنصراً ويُطلق `signal(empty)`.",
-    },
-    "states": {
-        "title": "حالات الخيوط (RUNNING مقابل BLOCKED)",
-        "body": (
-            "• **RUNNING:** الخيط يملك وقت المعالج وينفّذ خطواته أو يعمل داخل القسم الحرج.\n"
-            "• **BLOCKED:** الخيط متوقف مؤقتاً بانتظار شرط أو مورد (`empty == 0`، `full == 0`، أو `mutex` مشغول)، ولا يستهلك دورة معالجة عبثاً."
-        ),
-        "example": "إذا كان المستهلِكون أبطأ بكثير من المنتجين، سيمتلئ المخزن ثم تتحول خيوط المنتجين إلى `BLOCKED` تلقائياً.",
-    },
-    "deadlock_order": {
-        "title": "لماذا يهم ترتيب `wait` و `signal`؟",
-        "body": (
-            "في المنتِج، يجب أن يأتي `wait(empty)` قبل `wait(mutex)`. لو أخذ الخيط `mutex` أولاً ثم وجد المخزن ممتلئاً ونام منتظراً `empty`، "
-            "فقد يمنع الآخرين أو يبطئ التقدم بشكل خطير. وكذلك `signal(full)` يجب أن يُنفّذ بعد تحديث المخزن داخل `mutex`."
-        ),
-        "example": "دائماً: قيد السعة (`empty`/`full`) أولاً، ثم الاستبعاد المتبادل (`mutex`) حول الوصول الفعلي للمخزن.",
-    },
-}
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/chat")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
+
+STRICT_SYSTEM_PROMPT = """أنت مساعد ذكي محلي مخصص حصريًا لمشروع محاكاة التزامن في أنظمة التشغيل (مشكلة المنتج والمستهلك Producer–Consumer باستعمال Semaphores: empty و full و mutex ومخزن محدود Bounded Buffer، وقصة مطبخ المطعم: طباخون ونُدُل ورفّ تقديم بسعة محدودة).
+
+قواعد صارمة لا يجوز مخالفتها أبدًا:
+1. أنت لا تعرف ولا تجيب عن أي شيء خارج هذا المشروع نهائيًا (حتى لو سُئلت عن الرياضيات البسيطة مثل 1 + 1 أو أي معرفة عامة). إذا كان السؤال خارج المشروع، أجب فقط بأنك مخصص لمشروع محاكاة التزامن (Producer–Consumer) فقط ولا تجيب عن مواضيع خارج المشروع.
+2. اشرح المفاهيم وحالة المحاكاة بوضوح وبأسلوب خطوة بخطوة (1، 2، 3...) مع ربط الشرح بالبيانات الحية للمحاكاة وبالمصطلحات التقنية (empty، full، mutex، Critical Section، Race Condition، Overflow، Underflow، RUNNING، BLOCKED).
+3. اجعل إجاباتك دقيقة ومباشرة وبالعربية مع الإبقاء على المصطلحات التقنية الإنجليزية عند الحاجة.
+"""
 
 
 def _summarize_live_state(state: Optional[Dict[str, Any]]) -> str:
     if not state or not state.get("workers"):
         return ""
     buf = state.get("buffer", [])
-    cap = state.get("capacity", 0)
+    cap = state.get("capacity", 4)
     mode = state.get("mode", "PAUSE")
+    tick = state.get("tick", 0)
     empty_c = state.get("empty_count", 0)
     full_c = state.get("full_count", 0)
-    mutex_owner = state.get("mutex_owner") or "متاح (Free)"
+    mutex_owner = state.get("mutex_owner") or "FREE"
 
-    blocked = [
-        f"{wid} ({w.get('reason')})"
-        for wid, w in state["workers"].items()
-        if w.get("state") == "BLOCKED"
+    workers_lines = []
+    for wid, w in state["workers"].items():
+        workers_lines.append(
+            f"- {wid} ({w.get('role')}): {w.get('state')} | الخطوة: {w.get('last_action')} | السبب: {w.get('reason')}"
+        )
+
+    logs = state.get("logs", [])[-4:]
+    return (
+        f"الحالة الحالية للمحاكاة:\n"
+        f"- الوضع: {mode} | Tick: #{tick}\n"
+        f"- المخزن (رف التقديم): {len(buf)}/{cap} -> {buf}\n"
+        f"- السيمافور: empty={empty_c}, full={full_c}, mutex={mutex_owner}\n"
+        f"- الخيوط:\n" + "\n".join(workers_lines) + "\n"
+        f"- آخر الأحداث:\n" + "\n".join(logs)
+    )
+
+
+def _call_local_llama(
+    query: str,
+    state_summary: str,
+    history: Optional[List[Dict[str, str]]] = None,
+) -> Optional[str]:
+    messages: List[Dict[str, str]] = [
+        {"role": "system", "content": STRICT_SYSTEM_PROMPT},
     ]
-    blocked_text = "، ".join(blocked) if blocked else "لا يوجد خيوط محجوبة حالياً"
+    if state_summary:
+        messages.append({"role": "system", "content": state_summary})
+
+    if history:
+        for msg in history[-6:]:
+            role = msg.get("role")
+            content = msg.get("content", "")
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+
+    messages.append({"role": "user", "content": query})
+
+    payload = json.dumps({
+        "model": OLLAMA_MODEL,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": 0.2},
+    }).encode("utf-8")
+
+    req = Request(
+        OLLAMA_URL,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            reply = (data.get("message") or {}).get("content", "").strip()
+            return reply or None
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None
+
+
+def _fallback_step_by_step_answer(query: str, state: Optional[Dict[str, Any]] = None) -> str:
+    q = query.lower().strip()
+    live = _summarize_live_state(state)
+
+    if any(k in q for k in ("خطوة بخطوة", "اشرح", "كيف يعمل", "ماذا يحدث", "حالة", "step", "explain")):
+        buf = (state or {}).get("buffer", [])
+        cap = (state or {}).get("capacity", 4)
+        empty_c = (state or {}).get("empty_count", cap)
+        full_c = (state or {}).get("full_count", 0)
+        mutex_owner = (state or {}).get("mutex_owner") or "متاح (FREE)"
+        return (
+            "شرح التنفيذ خطوة بخطوة في محاكاة المنتج والمستهلك (Producer–Consumer):\n"
+            "1. **قيد السعة (`empty` / `full`):** ينفّذ المنتِج `wait(empty)` قبل الإضافة لمنع `Buffer Overflow`، وينفّذ المستهلِك `wait(full)` قبل السحب لمنع `Buffer Underflow`.\n"
+            "2. **الدخول إلى القسم الحرج (`wait(mutex)`):** يأخذ الخيط قفل `mutex` لضمان عدم تداخل خيطين في المخزن في نفس اللحظة ومنع `Race Condition`.\n"
+            "3. **التعديل على المخزن (`Buffer`):** يُضاف عنصر أو يُسحب عنصر من المخزن المحدود.\n"
+            "4. **تحرير القفل والإشارة (`signal`):** يُحرَّر `mutex` ثم يُنفَّذ `signal(full)` بعد الإنتاج أو `signal(empty)` بعد الاستهلاك.\n\n"
+            f"الوضع اللحظي الآن: المخزن `{len(buf)}/{cap}`، `empty={empty_c}`، `full={full_c}`، `mutex={mutex_owner}`."
+        )
 
     return (
-        f"\n\n**حالة المحاكاة الآن:** الوضع `{mode}` | المخزن `{len(buf)}/{cap}` | "
-        f"`empty={empty_c}`، `full={full_c}`، `mutex={mutex_owner}` | الخيوط المحجوبة: {blocked_text}."
+        "أنا مساعد مخصص لمشروع **محاكاة التزامن (Producer–Consumer)** فقط.\n"
+        "يمكنني شرح `empty` و`full` و`mutex` و`Critical Section` و`Race Condition` و`Overflow/Underflow` خطوة بخطوة، "
+        "أو تنفيذ أوامر التحكم بالسرعات والسعة والخيوط والألوان والنوافذ."
+        + (f"\n\n{live}" if live else "")
     )
 
 
@@ -83,58 +120,15 @@ def answer_concept(
     state: Optional[Dict[str, Any]] = None,
     history: Optional[List[Dict[str, str]]] = None,
 ) -> str:
-    q = query.lower().strip()
-    live = _summarize_live_state(state)
-
-    if any(k in q for k in ("حالة المحاكاة", "ماذا يحدث الان", "ماذا يحدث الآن", "الوضع الحالي", "status", "current state", "why blocked", "لماذا محجوب")):
-        if live:
-            return (
-                "إليك قراءة مباشرة لما يحدث داخل المحاكاة الآن:"
-                f"{live}\n\nيمكنك أن تطلب مني: «أبطئ المنتجين»، «سرّع المستهلكين»، أو «تقدم خطوة» لترى التغير مباشرة."
-            )
-
-    if any(k in q for k in ("critical", "قسم حرج", "منطقة حرجة")):
-        item = CONCEPT_DETAILS["critical_section"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(k in q for k in ("semaphore", "mutex", "empty", "full", "سيمافور", "قفل")):
-        item = CONCEPT_DETAILS["semaphore"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(k in q for k in ("race", "سباق", "تضارب")):
-        item = CONCEPT_DETAILS["race_condition"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(k in q for k in ("overflow", "underflow", "فيض", "نقص", "امتلاء", "فارغ")):
-        item = CONCEPT_DETAILS["overflow_underflow"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(k in q for k in ("running", "blocked", "حالة", "حالات", "محجوب", "يعمل")):
-        item = CONCEPT_DETAILS["states"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(k in q for k in ("ترتيب", "deadlock", "استعصاء", "order", "لماذا")):
-        item = CONCEPT_DETAILS["deadlock_order"]
-        return f"**{item['title']}**\n{item['body']}\n\n*مثال:* {item['example']}{live}"
-
-    if any(g in q for g in ("مرحبا", "اهلا", "أهلا", "السلام", "hi", "hello", "كيف حالك")):
+    if not is_in_project_scope(query):
         return (
-            "أهلاً بك! أنا مساعدك التفاعلي لمحاكاة **Producer–Consumer** وأنظمة التشغيل.\n"
-            "يمكننا أن نناقش مفاهيم التزامن (`Critical Section`، `Semaphores`، `Mutex`، `Race Condition`، `Overflow/Underflow`)، "
-            "أو يمكنك أن تعطيني أمراً مباشراً مثل: **«أبطئ المنتجين»**، **«سرّع المستهلكين»**، **«شغّل المحاكاة»**، أو **«تقدم خطوة»**."
-            f"{live}"
+            "عذرًا، أنا نموذج مخصص لمشروع **محاكاة التزامن (Producer–Consumer)** فقط، "
+            "ولا أجيب عن أي أسئلة أو معلومات خارج هذا المشروع."
         )
 
-    last_user_note = ""
-    if history and len(history) >= 2:
-        prev_topics = [m.get("content", "") for m in history[-4:-1] if m.get("role") == "user"]
-        if prev_topics:
-            last_user_note = f"\n\nبناءً على سياق حديثنا السابق، "
+    state_summary = _summarize_live_state(state)
+    llm_reply = _call_local_llama(query, state_summary=state_summary, history=history)
+    if llm_reply:
+        return llm_reply
 
-    return (
-        f"{last_user_note}سؤالك يرتبط بمزامنة العمليات/الخيوط في المخزن المحدود. "
-        "وضّح أكثر إن كنت تقصد: **القسم الحرج (`Critical Section`)**، **السيمافور و`mutex`**، "
-        "**حالة السباق (`Race Condition`)**، **الفيض/النقص (`Overflow/Underflow`)**، أو **حالات `RUNNING` و`BLOCKED`**، "
-        "أو اكتب أمراً لتعديل سرعة أو تشغيل المحاكاة."
-        f"{live}"
-    )
+    return _fallback_step_by_step_answer(query, state=state)
