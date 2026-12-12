@@ -62,7 +62,6 @@ def is_in_project_scope(text: str) -> bool:
             return False
     if any(k in q for k in PROJECT_KEYWORDS):
         return True
-    # إذا كانت كلمة قصيرة جدًا مثل تحية أو سؤال عن الحالة داخل التطبيق
     if len(q.split()) <= 3 and not re.search(r"\d", q):
         return True
     return False
@@ -103,7 +102,6 @@ def parse_command(
     theme_updates: Dict[str, Any] = {}
     notes: List[str] = []
 
-    # 1) سيناريوهات جاهزة
     if any(w in lower for w in ("منتجون أكثر", "منتجين أكثر", "ضغط إنتاج", "امتلاء", "overflow")):
         controls.append({
             "action": "RECONFIGURE",
@@ -128,11 +126,9 @@ def parse_command(
         })
         notes.append("تفعيل سيناريو «مستهلكون أكثر» (1 منتج مقابل 4 مستهلكين، سعة 4) لظهور الفراغ وحجب المستهلكين `wait(full)`.")
 
-    # 2) تعديل السرعات (يدعم الأوامر المركبة مثل: أبطئ المنتجين وسرّع المستهلكين)
     is_slower = any(w in lower for w in ("slow down", "slower", "أبطئ", "ابطئ", "بطئ", "خفف", "أبطأ"))
     is_faster = any(w in lower for w in ("speed up", "faster", "سرع", "سرّع", "زد السرعة", "أسرع", "زيادة السرعة"))
 
-    # فحص جملة مركّبة تحتوي على إبطاء وتسريع معًا
     clauses = re.split(r"\s+و|\s*,|\s*ثم\s*", lower)
     speed_applied = False
     for clause in clauses:
@@ -156,7 +152,6 @@ def parse_command(
             role_ar = "المنتجين" if role == "PRODUCER" else "المستهلكين"
             notes.append(f"{'إبطاء' if is_slower else 'تسريع'} {role_ar} إلى `{new_delay:.2f}s`.")
 
-    # 3) تعديل السعة أو عدد الخيوط
     cap_match = re.search(r"(?:سعة|capacity|مربعات)\s*(?:إلى|=|:)?\s*(\d+)", lower)
     if cap_match:
         new_cap = max(2, min(12, int(cap_match.group(1))))
@@ -173,7 +168,6 @@ def parse_command(
         })
         notes.append("تحديث عدد خيوط المنتجين/المستهلكين.")
 
-    # 4) التحكم بالألوان / الثيم
     color_hex = _extract_color(lower)
     if color_hex and any(w in lower for w in ("لون", "بدل", "غير", "غيّر", "color", "ثيم", "خلفية", "خانات", "running", "blocked")):
         if any(w in lower for w in ("خانات", "مخزن", "buffer", "slot")):
@@ -193,7 +187,6 @@ def parse_command(
             theme_updates["filledSlotColor"] = color_hex
             notes.append(f"تحديث اللون الرئيسي ولون الخانات إلى `{color_hex}`.")
 
-    # 5) التشغيل / الإيقاف المؤقت / الخطوة
     if any(w in lower for w in ("step", "خطوة", "تقدم")):
         controls.append({"action": "STEP", "steps": 1})
         notes.append("تنفيذ خطوة واحدة حقيقية في المحاكاة (`STEP FORWARD`).")
@@ -204,7 +197,6 @@ def parse_command(
         controls.append({"action": "PLAY"})
         notes.append("تشغيل المحاكاة (`PLAY`).")
 
-    # 6) فتح/إغلاق النوافذ
     win_map = {
         "سجل": "win-logs",
         "logs": "win-logs",
